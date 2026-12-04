@@ -15,17 +15,18 @@ export const TARGET_LIMIT = 100;
 
 /** Check the input before normalization can remove evidence of an unsafe path. */
 export function pathError(path: string, configDir: string): string {
-	if (!path || path !== path.trim() || path.startsWith('/') || /[\\:<>"|?*]/.test(path) || [...path].some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)) return 'Invalid relative path';
+	if (typeof path !== 'string' || !path || path !== path.trim() || path.startsWith('/') || /[\\:<>"|?*]/.test(path) || [...path].some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)) return 'Invalid relative path';
 	const parts = path.split('/');
 	if (parts.some((part) => !part || part.startsWith('.') || part.endsWith('.') || part !== part.trim() || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part))) return 'Hidden, reserved or traversal path';
-	const config = configDir.toLowerCase();
+	const config = typeof configDir === 'string' ? configDir.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase() : '';
 	const lower = path.toLowerCase();
-	if (lower === config || lower.startsWith(config + '/')) return 'Vault configuration folder';
+	if (config && (lower === config || lower.startsWith(config + '/'))) return 'Vault configuration folder';
 	return '';
 }
 
 export function parents(path: string): string[] {
-	const parts = path.split('/');
+	if (typeof path !== 'string' || !path) return [];
+	const parts = path.replace(/\\/g, '/').split('/');
 	return parts.slice(0, -1).map((_, i) => parts.slice(0, i + 1).join('/'));
 }
 
@@ -37,12 +38,14 @@ export function conflict(path: string, vault: Pick<VaultPort, 'kind'>): string {
 
 /** Read only column-one fences. Keep body slices, including their original line endings. */
 export function planExport(source: string, folder: string, configDir = ''): Plan {
-	const plan: Plan = { folder, targets: [], rejected: [], skipped: 0, error: '' };
-	const folderProblem = pathError(folder, configDir) || pathError(normalizePath(folder), configDir);
+	const safeFolder = typeof folder === 'string' ? folder : '';
+	const plan: Plan = { folder: safeFolder, targets: [], rejected: [], skipped: 0, error: '' };
+	const folderProblem = pathError(safeFolder, configDir) || pathError(normalizePath(safeFolder), configDir);
 	if (folderProblem) { plan.error = `Output folder: ${folderProblem}`; return plan; }
-	plan.folder = normalizePath(folder);
-	if (new TextEncoder().encode(source).byteLength > SOURCE_LIMIT) { plan.error = 'Source exceeds 2 MiB'; return plan; }
-	const lines = source.match(/[^\r\n]*(?:\r\n|\n|\r|$)/g)?.filter((line) => line.length > 0) ?? [];
+	plan.folder = normalizePath(safeFolder);
+	const cleanSource = (typeof source === 'string' ? source : '').replace(/^\uFEFF/, '');
+	if (new TextEncoder().encode(cleanSource).byteLength > SOURCE_LIMIT) { plan.error = 'Source exceeds 2 MiB'; return plan; }
+	const lines = cleanSource.match(/[^\r\n]*(?:\r\n|\n|\r|$)/g)?.filter((line) => line.length > 0) ?? [];
 	const endings = new Map<string, string>();
 	let open: { marker: string; length: number; line: number; path: string; named: boolean; problem: string; body: string[]; prefix: string } | null = null;
 	for (let i = 0; i < lines.length; i++) {
@@ -93,8 +96,14 @@ export function planExport(source: string, folder: string, configDir = ''): Plan
 }
 
 export function preflight(plan: Plan, vault: Pick<VaultPort, 'kind'>): Plan {
-	const rejected = [...plan.rejected];
-	const targets = plan.targets.filter((target) => {
+	if (!plan) return { folder: '', targets: [], rejected: [], skipped: 0, error: 'Invalid export plan' };
+	const rejected = Array.isArray(plan.rejected) ? [...plan.rejected] : [];
+	const sourceTargets = Array.isArray(plan.targets) ? plan.targets : [];
+	const targets = sourceTargets.filter((target) => {
+		if (!target || typeof target.path !== 'string') {
+			rejected.push({ line: 0, path: '', reason: 'Invalid relative path' });
+			return false;
+		}
 		const reason = conflict(target.path, vault);
 		if (!reason) return true;
 		rejected.push({ line: 0, path: target.path, reason }); return false;
@@ -103,19 +112,31 @@ export function preflight(plan: Plan, vault: Pick<VaultPort, 'kind'>): Plan {
 }
 
 export function indexTarget(folder: string, sourcePath: string, targets: Target[]): Target {
+	const clean = (value: string): string => (typeof value === 'string' ? value : '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+	const normFolder = clean(folder);
+	const normSource = clean(sourcePath);
+	const safeTargets = Array.isArray(targets) ? targets.filter((target) => target && typeof target.path === 'string') : [];
 	const relative = (path: string): string => {
-		const from = folder.split('/'); const to = path.split('/');
+		const from = normFolder ? normFolder.split('/') : []; const to = clean(path).split('/');
 		while (from.length && to.length && from[0] === to[0]) { from.shift(); to.shift(); }
 		return '../'.repeat(from.length) + to.join('/');
 	};
-	const link = (path: string) => `[${path.replace(/[\\[\]]/g, '\\$&')}](<${encodeURI(relative(path)).replace(/#/g, '%23').replace(/\?/g, '%3F')}>)`;
-	return { path: `${folder}/export-index.md`, text: `# Export index\n\nSource: ${link(sourcePath)}\n\n${targets.map((target) => `- ${link(target.path)}`).join('\n')}\n` };
+	const link = (path: string) => {
+		const normalized = clean(path);
+		return `[${normalized.replace(/[\\[\]]/g, '\\$&')}](<${encodeURI(relative(normalized)).replace(/#/g, '%23').replace(/\?/g, '%3F')}>)`;
+	};
+	return { path: `${normFolder}/export-index.md`, text: `# Export index\n\nSource: ${link(normSource)}\n\n${safeTargets.map((target) => `- ${link(target.path)}`).join('\n')}\n` };
 }
 
 /** Writes are sequential. A failed target leaves earlier completed targets in place. */
 export async function writeTargets(targets: Target[], vault: VaultPort): Promise<WriteResult> {
 	const result: WriteResult = { completed: [], failed: [] };
+	if (!Array.isArray(targets)) return result;
 	for (const target of targets) {
+		if (!target || typeof target.path !== 'string' || typeof target.text !== 'string') {
+			result.failed.push({ path: typeof target?.path === 'string' ? target.path : '', reason: 'Invalid export target' });
+			continue;
+		}
 		try {
 			const invalid = pathError(target.path, vault.configDir) || pathError(normalizePath(target.path), vault.configDir);
 			if (invalid) throw new Error(invalid);

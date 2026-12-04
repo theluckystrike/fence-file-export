@@ -29,7 +29,7 @@ export default class FenceFileExportPlugin extends Plugin {
 			id: 'preview-export', name: 'Preview named code blocks',
 			checkCallback: (checking) => {
 				const file = this.app.workspace.getActiveFile();
-				if (!file || file.extension !== 'md') return false;
+				if (!file || file.extension?.toLowerCase() !== 'md') return false;
 				if (!checking) void this.openExport(file);
 				return true;
 			},
@@ -40,7 +40,14 @@ export default class FenceFileExportPlugin extends Plugin {
 			this.registerInterval(window.setInterval(() => void pro.refresh(), 6 * 60 * 60 * 1000));
 		});
 	}
-	onunload(): void { this.unloaded = true; for (const modal of this.modals) modal.close(); resetPro(); }
+	onunload(): void {
+		this.unloaded = true;
+		for (const modal of [...this.modals]) modal.close();
+		this.modals.clear();
+		this.pro = null;
+		this.settingTab = null;
+		resetPro();
+	}
 	async loadSettings(): Promise<void> { this.settings = normalizeSettings(await this.loadData() as Partial<FenceFileExportSettings> | null, this.app.vault.configDir); }
 	async saveSettings(): Promise<void> { await this.saveData(this.settings); }
 	vaultPort(): VaultPort {
@@ -51,7 +58,7 @@ export default class FenceFileExportPlugin extends Plugin {
 		}, create: (path, text) => vault.create(path, text), createFolder: (path) => vault.createFolder(path) };
 	}
 	async openExport(file: TFile): Promise<void> {
-		if (this.unloaded) return;
+		if (this.unloaded || !file) return;
 		try {
 			const source = await this.app.vault.read(file);
 			if (this.unloaded) return;
@@ -61,14 +68,17 @@ export default class FenceFileExportPlugin extends Plugin {
 	}
 	makePlan(source: string, folder: string): Plan { return preflight(planExport(source, folder, this.app.vault.configDir), this.vaultPort()); }
 	async saveProfile(name: string, folder: string): Promise<boolean> {
+		if (this.unloaded) return false;
 		if (!isPro()) { proNotice(PRO_PROFILES); return false; }
-		if (!name.trim() || name.length > 80 || pathError(folder, this.app.vault.configDir)) { new Notice('Use a profile name of 1 to 80 characters and a valid folder.'); return false; }
+		if (typeof name !== 'string' || typeof folder !== 'string' || !name.trim() || name.length > 80 || pathError(folder, this.app.vault.configDir)) { new Notice('Use a profile name of 1 to 80 characters and a valid folder.'); return false; }
 		const found = this.settings.profiles.find((p) => p.name === name.trim());
 		if (!found && this.settings.profiles.length >= 20) { new Notice('The limit is 20 profiles.'); return false; }
 		if (found) found.folder = folder; else this.settings.profiles.push({ name: name.trim(), folder });
 		await this.saveSettings(); return true;
 	}
 	async createExport(plan: Plan, sourcePath: string, index: boolean): Promise<WriteResult> {
+		if (this.unloaded) return { completed: [], failed: [{ path: plan?.folder ?? '', reason: 'Plugin unloaded' }] };
+		if (!plan) return { completed: [], failed: [{ path: '', reason: 'Invalid export plan' }] };
 		if (plan.error) return { completed: [], failed: [{ path: plan.folder, reason: plan.error }] };
 		const port = this.vaultPort();
 		const result = await writeTargets(plan.targets, port);

@@ -11,10 +11,12 @@ export class ExportModal extends Modal {
 	private previewEl!: HTMLElement;
 	private stop: (() => void) | null = null;
 	private busy = false;
+	private isClosed = false;
 	constructor(private plugin: FenceFileExportPlugin, private sourcePath: string, private source: string, private closed: () => void) {
 		super(plugin.app); this.folder = plugin.settings.folder;
 	}
 	onOpen(): void {
+		this.isClosed = false;
 		this.setTitle('Export named code blocks'); this.modalEl.addClass('fence-file-export-modal');
 		const el = this.contentEl;
 		let indexControl: ToggleComponent;
@@ -94,6 +96,7 @@ export class ExportModal extends Modal {
 		this.busy = true; this.plan = null; this.createButton?.setDisabled(true);
 		try {
 			const result = await this.plugin.createExport(plan, this.sourcePath, this.index);
+			if (this.isClosed) return;
 			this.previewEl.empty();
 			new Setting(this.previewEl).setName('Export result').setHeading();
 			this.previewEl.createEl('p', { text: 'This batch is not atomic. Completed files remain if another write fails.' });
@@ -101,8 +104,8 @@ export class ExportModal extends Modal {
 			for (const failed of result.failed) this.previewEl.createEl('p', { text: `Failed: ${failed.path} — ${failed.reason}`, cls: 'ffe-failed' });
 			if (plan.rejected.length) this.previewEl.createEl('p', { text: `${plan.rejected.length} rejected blocks were not written.` });
 			this.plugin.settings.folder = plan.folder; await this.plugin.saveSettings();
-		} catch (error) { this.previewEl.createEl('p', { text: `Export stopped: ${String(error)}`, cls: 'ffe-failed' }); }
+		} catch (error) { if (!this.isClosed) this.previewEl.createEl('p', { text: `Export stopped: ${String(error)}`, cls: 'ffe-failed' }); }
 		finally { this.busy = false; }
 	}
-	onClose(): void { this.stop?.(); this.stop = null; this.contentEl.empty(); this.closed(); }
+	onClose(): void { this.isClosed = true; this.busy = false; this.stop?.(); this.stop = null; this.contentEl.empty(); this.closed(); }
 }

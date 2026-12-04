@@ -78,4 +78,17 @@ describe('Settings and Pro', () => {
 		const result = await p.createExport(plan, 'Notes/Source.md', true);
 		expect(result.failed).toEqual([{ path: 'Exports/export-index.md', reason: 'Target exists' }]);
 	});
+	it('blocks writes and profile saves after onunload', async () => {
+		enablePro(); const p = plugin(); const vault = memoryVault(); p.vaultPort = () => vault;
+		const plan = p.makePlan('```text file="a.txt"\nA\n```', 'Exports');
+		p.onunload();
+		expect(await p.saveProfile('Code', 'Exports')).toBe(false);
+		expect(await p.createExport(plan, 'Notes/Source.md', false)).toEqual({ completed: [], failed: [{ path: 'Exports', reason: 'Plugin unloaded' }] });
+		expect(vault.files.size).toBe(0);
+	});
+	it('rejects non-string profile arguments safely', async () => {
+		enablePro(); const p = plugin();
+		expect(await p.saveProfile(null as never, 'Exports')).toBe(false);
+		expect(await p.saveProfile('Code', null as never)).toBe(false);
+	});
 });

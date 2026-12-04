@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { planExport, writeTargets, SOURCE_LIMIT, indexTarget, pathError } from '../src/export';
+import { planExport, preflight, writeTargets, SOURCE_LIMIT, indexTarget, pathError, parents } from '../src/export';
 import { memoryVault } from './vault';
 
 const fence = (path: string, text = 'A\n') => `\`\`\`text file="${path}"\n${text}\`\`\`\n`;
@@ -57,5 +57,30 @@ describe('Limits and writes', () => {
 	});
 	it('rejects dangerous names before normalization', () => {
 		for (const path of ['', 'a\u0000.txt', 'a/.x', 'a/./b', 'a/', 'a/LPT1.txt', 'a:stream', 'a.']) expect(pathError(path, '.obsidian')).not.toBe('');
+	});
+	it('strips a leading UTF-8 BOM and preserves CRLF bodies', () => {
+		const plan = planExport('\uFEFF```text file="a.txt"\r\nHello\r\n```\r\n', 'Exports');
+		expect(plan.error).toBe('');
+		expect(plan.rejected).toEqual([]);
+		expect(plan.targets).toEqual([{ path: 'Exports/a.txt', text: 'Hello\r\n' }]);
+	});
+	it('handles null and malformed inputs defensively', async () => {
+		expect(pathError(null as never, undefined as never)).toBe('Invalid relative path');
+		expect(pathError('Exports/a.txt', null as never)).toBe('');
+		expect(parents(null as never)).toEqual([]);
+		expect(planExport(null as never, 'Exports').targets).toEqual([]);
+		expect(planExport('', null as never).error).toContain('Output folder');
+		const vault = memoryVault();
+		expect(preflight(null as never, vault).error).toBe('Invalid export plan');
+		expect(await writeTargets(null as never, vault)).toEqual({ completed: [], failed: [] });
+		const bad = await writeTargets([null as never], vault);
+		expect(bad.failed).toEqual([{ path: '', reason: 'Invalid export target' }]);
+	});
+	it('normalizes Windows backslashes in indexTarget and configDir', () => {
+		expect(pathError('Exports/config/a.txt', 'Exports\\config')).toBe('Vault configuration folder');
+		const idx = indexTarget('Exports\\sub', 'Notes\\Recipe.md', [{ path: 'Exports\\sub\\a.txt', text: 'A' }]);
+		expect(idx.path).toBe('Exports/sub/export-index.md');
+		expect(idx.text).toContain('[Notes/Recipe.md](<../../Notes/Recipe.md>)');
+		expect(idx.text).toContain('[Exports/sub/a.txt](<a.txt>)');
 	});
 });
